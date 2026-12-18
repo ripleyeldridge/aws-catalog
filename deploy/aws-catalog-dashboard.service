@@ -1,0 +1,18 @@
+[Unit]
+Description=AWS Catalog read-only fleet dashboard
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/aws-catalog
+ExecStart=%h/Projects/aws-catalog/.venv/bin/aws-catalog-web --snapshot %h/Projects/aws-catalog/data/latest.json --host 127.0.0.1 --port 8080
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

@@ -12,6 +12,11 @@ import subprocess
 import sys
 import zlib
 
+try:
+    from aws_catalog_apache_probe import collect_apache
+except ImportError:
+    from aws_catalog.apache_probe import collect_apache
+
 PREFIX = "AWSCATALOG1:"
 MAX_MOUNTS = 128
 MAX_BINARIES = 32
@@ -266,13 +271,17 @@ def running_processes():
 def collect():
     software = collect_software()
     storage = collect_mounts()
+    apache = collect_apache()
     return {
         "schema_version": 1,
         "collected_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "status": "ok" if software["status"] == storage["status"] == "ok" else "partial",
+        "status": "ok"
+        if software["status"] == storage["status"] == "ok" and apache["status"] != "partial"
+        else "partial",
         "software": software,
         "storage": storage,
         "running_processes": running_processes(),
+        "apache": apache,
     }
 
 

@@ -64,6 +64,44 @@ def demo_snapshot() -> dict:
                 }
                 if status == "partial":
                     inspection["data"]["software"]["truncated"] = True
+                php = {
+                    "status": "verified",
+                    "runtimes": [
+                        {
+                            "handler": "mod_php",
+                            "version": "8.3.0",
+                            "status": "verified",
+                            "evidence": "apache_loaded_module",
+                            "module": "/usr/lib/apache2/modules/libphp.so",
+                        }
+                    ],
+                    "handlers": [{"handler": "mod_php", "runtimes": []}],
+                }
+                inspection["data"]["apache"] = {
+                    "status": "ok",
+                    "running": True,
+                    "php": php,
+                    "issues": [],
+                    "sites": [
+                        {
+                            "server_name": name + ".example.test",
+                            "aliases": ["www." + name + ".example.test"],
+                            "addresses": ["*:443"],
+                            "config_file": "/etc/apache2/sites-enabled/demo.conf",
+                            "config_line": 1,
+                            "php": php,
+                        }
+                    ],
+                }
+                inspection["data"]["storage"]["mounts"].append(
+                    {
+                        "target": "/snap/amazon-ssm-agent/1",
+                        "source": "/dev/loop0",
+                        "filesystem": "squashfs",
+                        "read_only": True,
+                        "usage": {"status": "ok", "used_percent": 100, "inodes_used_percent": 100},
+                    }
+                )
             else:
                 inspection["reason"] = "ssm_not_online"
             instances.append(

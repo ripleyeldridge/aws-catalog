@@ -35,11 +35,11 @@
     <section id="region-status" class="region-strip" aria-label="Regional collection status"></section>
     <section class="fleet-panel">
       <div class="panel-heading"><div><h2>Instances <span id="instance-count" class="count">0</span></h2>
-        <p>Versions are installed executables, not verified live service versions.</p></div>
+        <p>Apache PHP uses runtime-backed evidence. Other versions are installed executables.</p></div>
         <span class="quiet">Select an instance for details</span></div>
       <div class="filters">
         <label class="search-label"><span class="sr-only">Search instances</span>
-          <input id="search" type="search" placeholder="Search name, ID, IP, tags, or software…"></label>
+          <input id="search" type="search" placeholder="Search name, domain, ID, IP, tags, or software…"></label>
         <label>Region<select id="region"><option value="">All regions</option></select></label>
         <label>State<select id="state"><option value="">All states</option></select></label>
         <label>View<select id="view"><option value="">All instances</option>
@@ -51,8 +51,8 @@
       <div class="table-scroll">
         <table class="fleet-table">
           <caption class="sr-only">EC2 fleet inventory. Use instance-name buttons to view details.</caption>
-          <thead><tr><th>Instance / region</th><th>State / SSM</th><th>PHP</th><th>PostgreSQL server</th>
-            <th>Apache</th><th>Highest disk use</th><th>Inspection</th></tr></thead>
+          <thead><tr><th>Instance / region</th><th>State / SSM</th><th>Apache PHP</th><th>PostgreSQL server</th>
+            <th>Apache</th><th>Apache sites</th><th>Highest writable disk use</th><th>Inspection</th></tr></thead>
           <tbody id="instances"></tbody>
         </table>
       </div>

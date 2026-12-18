@@ -55,3 +55,50 @@ test("region is inherited from enclosing discovery region", () => {
   ]}]});
   assert.equal(result[0].region, "us-east-2");
 });
+test("read-only Snap images do not override writable storage or generate inode alerts", () => {
+  const instance = row();
+  instance.inspection.data.storage.mounts = [
+    {target: "/", filesystem: "ext4", read_only: false,
+      usage: {status: "ok", used_percent: 43, inodes_used_percent: 12}},
+    {target: "/snap/amazon-ssm-agent/1", filesystem: "squashfs", read_only: true,
+      usage: {status: "ok", used_percent: 100, inodes_used_percent: 100}},
+  ];
+  assert.deepEqual(ui.highestDisk(instance), {target: "/", percent: 43});
+  assert.equal(ui.attention(instance, Date.parse("2026-01-01T00:01:00Z")).severity, 0);
+});
+test("genuinely full writable data mounts remain critical", () => {
+  const instance = row();
+  instance.inspection.data.storage.mounts.push({
+    target: "/data-full", filesystem: "ext4", read_only: false,
+    usage: {status: "ok", used_percent: 100},
+  });
+  assert.deepEqual(ui.highestDisk(instance), {target: "/data-full", percent: 100});
+  assert.equal(ui.attention(instance).severity, 2);
+});
+test("old snapshots without read-only flags still exclude squashfs and known images", () => {
+  for (const filesystem of ["squashfs", "iso9660", "erofs"]) {
+    assert.equal(ui.actionableMount({filesystem, usage: {status: "ok", used_percent: 100}}), false);
+  }
+});
+test("Apache PHP never falls back to installed CLI binaries", () => {
+  assert.deepEqual(ui.apachePhp(row()).versions, []);
+  assert.equal(ui.apachePhp(row()).label, "Apache check not collected");
+});
+test("Apache PHP requires known runtime evidence and a running server", () => {
+  const instance = row();
+  instance.inspection.data.apache = {running: true, php: {status: "verified", runtimes: [
+    {handler: "mod_php", status: "verified", version: "8.2.1", evidence: "apache_loaded_module"},
+    {handler: "php_fpm", status: "verified", version: "8.3.1", evidence: "installed_package"},
+  ]}};
+  assert.deepEqual(ui.apachePhp(instance).versions, ["8.2.1"]);
+  instance.inspection.data.apache.running = false;
+  assert.deepEqual(ui.apachePhp(instance).versions, []);
+});
+test("site names include aliases without duplicates", () => {
+  const instance = row();
+  instance.inspection.data.apache = {sites: [
+    {server_name: "example.test", aliases: ["www.example.test", "*.example.test"]},
+    {server_name: "example.test", aliases: []},
+  ]};
+  assert.deepEqual(ui.siteNames(instance), ["example.test", "www.example.test", "*.example.test"]);
+});

@@ -10,6 +10,37 @@ const dataOf = row => obj(obj(row.inspection).data);
 const entriesOf = row => list(obj(dataOf(row).software).entries).filter(x => x && typeof x === "object");
 const mountsOf = row => list(obj(dataOf(row).storage).mounts).filter(x => x && typeof x === "object");
 const timestampOf = row => dataOf(row).collected_at;
+const apacheOf = row => obj(dataOf(row).apache);
+const sitesOf = row => list(apacheOf(row).sites);
+const NON_ACTIONABLE_FILESYSTEMS = new Set([
+  "squashfs", "iso9660", "udf", "erofs", "cramfs", "romfs", "proc", "sysfs",
+  "devpts", "cgroup", "cgroup2", "securityfs", "debugfs", "tracefs", "configfs",
+  "pstore", "mqueue", "hugetlbfs", "bpf", "autofs", "rpc_pipefs", "binfmt_misc",
+]);
+function actionableMount(mount) {
+  return mount.read_only !== true && !NON_ACTIONABLE_FILESYSTEMS.has(mount.filesystem) &&
+    obj(mount.usage).status === "ok";
+}
+function apachePhp(row) {
+  const apache = apacheOf(row), php = obj(apache.php);
+  const values = [...new Set(list(php.runtimes).filter(item => item.status === "verified" &&
+    typeof item.version === "string" && ["apache_loaded_module",
+      "apache_config_to_running_fpm_listener"].includes(item.evidence)).map(item => item.version))];
+  const handlers = [...new Set(list(php.runtimes).map(item => item.handler).filter(Boolean))];
+  let label;
+  if (!Object.keys(apache).length) label = "Apache check not collected";
+  else if (apache.status === "not_installed") label = "Apache not installed";
+  else if (apache.running === false) label = "Apache not running";
+  else if (php.status === "not_detected") label = "PHP handler not detected";
+  else if (php.status === "multiple_handlers") label = "Multiple handler candidates";
+  else if (php.status !== "verified") label = "Unresolved / partial evidence";
+  else label = handlers.join(", ");
+  return {versions: apache.running === true ? values : [], label};
+}
+function siteNames(row) {
+  return [...new Set(sitesOf(row).flatMap(site => [site.server_name, ...list(site.aliases)])
+    .filter(value => typeof value === "string"))];
+}
 const ageOf = (timestamp, now = Date.now()) => {
   const value = typeof timestamp === "string" ? Date.parse(timestamp) : NaN;
   return Number.isFinite(value) ? Math.max(0, now - value) : Infinity;
@@ -40,6 +71,23 @@ function validateSnapshot(value) {
       const inspection = mapping(row, "inspection");
       mapping(inspection, "error");
       const data = mapping(inspection, "data");
+      const apache = mapping(data, "apache");
+      const phpRecords = php => {
+        records(php, "runtimes");
+        for (const handler of records(php, "handlers")) records(handler, "runtimes");
+      };
+      phpRecords(mapping(apache, "php"));
+      records(apache, "loaded_php_modules");
+      const issues = apache.issues;
+      require(issues === undefined || (Array.isArray(issues) && issues.every(x => typeof x === "string")));
+      for (const site of records(apache, "sites")) {
+        require(typeof site.server_name === "string");
+        for (const key of ["aliases", "addresses"]) {
+          require(site[key] === undefined || (Array.isArray(site[key]) &&
+            site[key].every(x => typeof x === "string")));
+        }
+        phpRecords(mapping(site, "php"));
+      }
       records(mapping(data, "software"), "entries");
       for (const mount of records(mapping(data, "storage"), "mounts")) mapping(mount, "usage");
       const names = mapping(data, "running_processes").names;
@@ -54,7 +102,7 @@ function flatten(snapshot) {
   })));
 }
 function highestDisk(row) {
-  return mountsOf(row).filter(mount => obj(mount.usage).status === "ok")
+  return mountsOf(row).filter(actionableMount)
     .map(mount => ({target: mount.target, percent: numeric(obj(mount.usage).used_percent)}))
     .filter(mount => mount.percent !== null).sort((a, b) => b.percent - a.percent)[0] || null;
 }
@@ -70,7 +118,7 @@ function attention(row, now = Date.now()) {
   const data = dataOf(row);
   const disk = highestDisk(row);
   if (disk && disk.percent >= 80) add(`Disk ${disk.percent.toFixed(0)}%`, disk.percent >= 90 ? 2 : 1);
-  const inode = mountsOf(row).some(m => obj(m.usage).status === "ok" &&
+  const inode = mountsOf(row).some(m => actionableMount(m) &&
     (numeric(obj(m.usage).inodes_used_percent) ?? -1) >= 80);
   if (inode) add("Inode usage ≥ 80%");
   if (["error", "timeout"].includes(inspection.status)) add("Inspection failed", 2);
@@ -79,6 +127,7 @@ function attention(row, now = Date.now()) {
     if (ageOf(timestampOf(row), now) > STALE_MS) add("Stale inspection");
     if (!disk) add("Storage unmeasured");
     if (obj(data.software).truncated || obj(data.storage).truncated) add("Results truncated");
+    if (apacheOf(row).status === "partial") add("Partial Apache inspection");
   } else if (row.state === "running") add("Not inspected");
   if (row.state === "running" && obj(row.ssm).ping_status !== "Online") add("SSM not online");
   return {severity, reasons};
@@ -113,7 +162,7 @@ function init() {
     target.className = `notice ${kind}`;
   }
   function sub(parent, value, className = "") { parent.append(el("span", value, `subline ${className}`)); }
-  function meter(percent, label) {
+  function meter(percent, label, actionable = true) {
     const wrapper = el("div", undefined, "disk-meter");
     const value = numeric(percent);
     if (value === null) { wrapper.append(el("span", "Unmeasured", "quiet")); return wrapper; }
@@ -121,7 +170,7 @@ function init() {
     heading.append(el("span", label), el("strong", `${value.toFixed(1)}%`));
     const bar = el("progress"); bar.max = 100; bar.value = Math.max(0, Math.min(100, value));
     bar.setAttribute("aria-label", `${text(label)}: ${value.toFixed(1)} percent used`);
-    bar.className = value >= 90 ? "bad" : value >= 80 ? "warn" : "";
+    bar.className = !actionable ? "excluded" : value >= 90 ? "bad" : value >= 80 ? "warn" : "";
     wrapper.append(heading, bar); return wrapper;
   }
   function fillOptions(id, values, first) {
@@ -203,7 +252,8 @@ function init() {
     const rows = state.rows.filter(row => {
       const disk = highestDisk(row), data = dataOf(row), view = $("view").value;
       const searchable = [row.name, row.instance_id, row.private_ip, row.public_ip, row.region,
-        ...Object.entries(obj(row.tags)).flat(), ...entriesOf(row).flatMap(entry => [entry.component, entry.version])]
+        ...Object.entries(obj(row.tags)).flat(), ...siteNames(row),
+        ...entriesOf(row).flatMap(entry => [entry.component, entry.version]), ...apachePhp(row).versions]
         .map(value => text(value)).join(" ").toLowerCase();
       return (!$("region").value || row.region === $("region").value) &&
         (!$("state").value || row.state === $("state").value) && (!query || searchable.includes(query)) &&
@@ -227,14 +277,28 @@ function init() {
       status.append(badge(row.state || "unknown", row.state === "running" ? "good" : ""));
       sub(status, `SSM ${text(obj(row.ssm).ping_status)}`);
       tr.append(identity, status);
-      for (const components of [["php_cli", "php_fpm"], ["postgres_server_binary"], ["apache"]]) {
+      const php = apachePhp(row), phpCell = el("td", undefined, "versions mono");
+      phpCell.append(el("span", php.versions.length ? php.versions.join(", ") : "—"));
+      sub(phpCell, php.label); tr.append(phpCell);
+      for (const components of [["postgres_server_binary"], ["apache"]]) {
         const values = versions(row, components), td = el("td", undefined, "versions mono");
         td.append(el("span", values.length ? values.join(", ") : "—"));
         if (!values.length) sub(td, Object.keys(dataOf(row)).length ? "Not detected / unknown" : "Not inspected");
         tr.append(td);
       }
+      const sitesCell = el("td"), names = siteNames(row), apache = apacheOf(row);
+      const domainButton = el("button", names.slice(0, 2).join(", "), "instance-button sites-button");
+      domainButton.type = "button"; domainButton.addEventListener("click", () => showDetails(row));
+      if (names.length) {
+        sitesCell.append(domainButton);
+        sub(sitesCell, names.length > 2 ? `+${names.length - 2} more · configured` : "Configured names");
+        if (apache.running === false) sub(sitesCell, "Apache not running");
+      } else sitesCell.append(el("span",
+        !Object.keys(apache).length ? "Not collected" : apache.status === "not_installed" ?
+          "No Apache" : apache.status === "partial" ? "Unresolved" : "No named vhosts", "quiet"));
+      tr.append(sitesCell);
       const diskCell = el("td"), disk = highestDisk(row);
-      diskCell.append(disk ? meter(disk.percent, disk.target) : el("span", "Unmeasured", "quiet"));
+      diskCell.append(disk ? meter(disk.percent, disk.target) : el("span", "No writable measurement", "quiet"));
       tr.append(diskCell);
       const inspectionCell = el("td"), info = attention(row), inspection = obj(row.inspection);
       inspectionCell.append(badge(inspection.status || "not inspected",
@@ -298,6 +362,33 @@ function init() {
       const group = el("div"); group.append(el("dt", label), el("dd", value)); metadata.append(group);
     }
     content.append(metadata);
+    const apache = apacheOf(row), sites = sitesOf(row), phpInfo = apachePhp(row);
+    const apacheSection = section("Apache PHP & configured sites");
+    apacheSection.append(el("p",
+      "PHP is matched to Apache's loaded module or configured FastCGI listener owned by a running FPM process—not PHP CLI. Configuration on disk can differ from the live server; per-directory/.htaccess precedence and request execution are not verified.", "quiet"));
+    apacheSection.append(el("p", `${phpInfo.versions.join(", ") || "Unknown"} · ${phpInfo.label}`));
+    const runtimeRows = list(obj(apache.php).runtimes);
+    if (runtimeRows.length) apacheSection.append(table(
+      ["Handler", "PHP version", "Evidence", "Artifact / listener"],
+      runtimeRows.map(runtime => [runtime.handler, runtime.version || "Unknown", runtime.evidence,
+        runtime.module || runtime.socket || runtime.executable || "Unknown"])));
+    if (sites.length) apacheSection.append(table(
+      ["Domain", "Aliases", "Addresses / ports", "PHP candidates", "Configuration"],
+      sites.map(site => {
+        const php = obj(site.php), versions = [...new Set(list(php.runtimes)
+          .filter(item => item.status === "verified").map(item => item.version).filter(Boolean))];
+        return [site.server_name, list(site.aliases).join(", ") || "—",
+          list(site.addresses).join(", "),
+          `${versions.join(", ") || "Unknown"} · ${text(php.status).replaceAll("_", " ")}`,
+          `${text(site.config_file)}:${text(site.config_line)}`];
+      })));
+    else apacheSection.append(el("p", Object.keys(apache).length ?
+      "No named virtual-host records. This does not prove the main server serves no requests." :
+      "This snapshot predates Apache inspection. Run a new collection.", "quiet"));
+    if (list(apache.issues).length) apacheSection.append(el("p",
+      list(apache.issues).map(issue => issue.replaceAll("_", " ")).join(" · "), "notice"));
+    if (apache.truncated) apacheSection.append(el("p", "Apache inventory was truncated.", "notice"));
+    content.append(apacheSection);
     const software = section("Software inventory");
     software.append(el("p", "Installed executable versions only. Process names below do not verify live versions or service health.", "quiet"));
     const entries = entriesOf(row);
@@ -309,17 +400,19 @@ function init() {
     if (obj(data.software).truncated) software.append(el("p", "Software results were truncated.", "notice"));
     content.append(software);
     const storage = section("Mounts & disk usage"), mounts = mountsOf(row);
-    storage.append(el("p", "Available space excludes reserved blocks. Network/FUSE and pseudo-filesystem usage is skipped; bind mounts may share totals.", "quiet"));
+    storage.append(el("p", "Available space excludes reserved blocks. Read-only/image filesystems (including 100%-used Snap squashfs) are excluded from fleet disk/inode alerts but retained below. Network/FUSE usage is skipped; bind mounts may share totals.", "quiet"));
     if (mounts.length) storage.append(table(
       ["Mount / source", "Filesystem", "Used", "Total", "Available", "Inodes used", "Measurement"],
       mounts.map(mount => {
         const usage = obj(mount.usage), label = el("div", mount.target, "mono");
         sub(label, mount.source); if (mount.read_only) sub(label, "Read-only");
         return [label, mount.filesystem,
-          usage.status === "ok" ? meter(numeric(usage.used_percent), "Used") : "—",
+          usage.status === "ok" ? meter(numeric(usage.used_percent), "Used", actionableMount(mount)) : "—",
           bytes(usage.total_bytes), bytes(usage.available_bytes),
           numeric(usage.inodes_used_percent) !== null ? `${usage.inodes_used_percent.toFixed(1)}%` : "—",
-          [usage.status, usage.reason].filter(Boolean).join(" · ").replaceAll("_", " ")];
+          [usage.status, usage.reason,
+            usage.status === "ok" && !actionableMount(mount) ? "excluded from alerts" : ""]
+            .filter(Boolean).join(" · ").replaceAll("_", " ")];
       })));
     else storage.append(el("p", "No mount inspection data available.", "quiet"));
     if (obj(data.storage).truncated) storage.append(el("p", "Mount results were truncated.", "notice"));
@@ -370,6 +463,9 @@ function init() {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = {validateSnapshot, flatten, highestDisk, versions, attention, bytes, ageOf};
+  module.exports = {
+    validateSnapshot, flatten, highestDisk, versions, attention, bytes, ageOf,
+    actionableMount, apachePhp, siteNames,
+  };
 }
 if (typeof document !== "undefined") init();

@@ -13,9 +13,11 @@ optional external scheduling, backups, upgrades, and troubleshooting.
 - `src/aws_catalog/cli.py`: JSON command-line interface.
 - `src/aws_catalog/inspection.py`: fixed-document SSM execution and result collection.
 - `src/aws_catalog/host_probe.py`: standalone Linux host-inspection probe.
+- `src/aws_catalog/apache_probe.py`: bounded Apache virtual-host and PHP runtime evidence.
 - `src/aws_catalog/web.py`: local read-only FastAPI snapshot server.
 - `src/aws_catalog/static/`: packaged dashboard HTML, CSS, and JavaScript.
 - `src/aws_catalog/snapshots.py`: snapshot validation and atomic saving.
+- `deploy/aws-catalog-dashboard.service`: optional localhost-only user systemd service.
 - `tests/`: network-free tests using AWS SDK response stubs.
 - `pyproject.toml`: package, dependencies, and lint configuration.
 
@@ -127,18 +129,57 @@ exit code 2 while retaining successful data.
 - Mount path, root, source, device number, filesystem type, read-only flag,
   total/used/free/available bytes, usage percentage, and inode usage.
 
-Version records include a parsed `version` and bounded raw version output.
-These are **executable versions, not verified live service versions**. A running
+Software inventory records include a parsed `version` and bounded raw version output.
+These remain **executable versions, not verified live service versions**. A running
 process name does not prove service health or associate it with one installed
-version. PostgreSQL is not queried, no DB credentials are needed, Apache's PHP
-module is not inspected, and container contents are not inspected. Custom
-installation locations outside the checked paths may not be found.
+version. PostgreSQL is not queried, no DB credentials are needed, and container
+contents are not inspected. Custom installation locations outside the checked
+paths may not be found. The separate Apache inspection below supplies PHP evidence.
+
+### Apache PHP and sites
+
+The fleet's **Apache PHP** column does not use installed PHP CLI/FPM versions:
+
+- For mod_php, the probe finds PHP libraries mapped into running Apache processes
+  and reads their embedded PHP version only from an artifact matching the mapped
+  device/inode. Replaced/deleted or inaccessible artifacts can remain unknown.
+- For local FPM, Apache's configured FastCGI socket/listener must match a socket
+  owned by a running FPM process. The probe queries that process's executable,
+  rather than the default PHP CLI. Unrelated running FPM versions are not selected.
+- Mixed handlers are labelled as multiple candidates. Remote/containerized,
+  balanced, or unresolved backends remain unknown rather than borrowing an installed
+  version. The installed executable inventory remains available in details.
+
+**Apache sites** lists ServerName and ServerAlias entries, including wildcard
+aliases, from Apache's parsed virtual-host configuration. Details include ports,
+source configuration references, and PHP handler/runtime evidence per site.
+Domain names and aliases are searchable. Disabled site files are not inventoried.
+
+The probe uses diagnostic-only Apache control commands and bounded reads of active
+includes and process metadata. It does not deploy PHP files, call phpinfo, make
+application HTTP requests, reload Apache, or print complete configuration/TLS keys.
+Each Apache diagnostic has a three-second timeout.
+
+Runtime evidence is **not request-level verification**. Configuration diagnostics
+parse files currently on disk, which may differ from the live configuration until
+Apache is reloaded by an administrator. Per-directory/.htaccess precedence and
+arbitrary conditional expressions are not fully evaluated. Site/backend entries
+are therefore configured candidates, not a guarantee of public DNS, reachability,
+or the handler for every request. Original collection timestamps still apply.
+Old snapshots show “Apache check not collected” until the collector is rerun.
 
 Mount information comes from the SSM command's mount namespace, not from every
 container namespace. Network/FUSE and pseudo filesystems are listed but usage
 checks are intentionally skipped. Mount options are omitted because they can
 contain secrets. Available bytes exclude reserved blocks; usage percentage is
 `used / (used + available)`, like `df`. Bind mounts may share filesystem totals.
+
+Fleet disk/inode summaries, sorting, filters, and alerts consider **writable,
+non-image filesystems only**. Read-only Snap `squashfs` loop images commonly show
+100% by design; they no longer make every instance look full. These records remain
+visible in mount details with neutral meters and an “excluded from alerts” label.
+The same rule applies to older snapshots. A full writable ext4/XFS `/data` mount
+still produces a critical warning; no disk data is rewritten or hidden.
 
 ### Execution limits and security
 
@@ -173,6 +214,10 @@ Additional IAM permissions:
 - `ssm:GetCommandInvocation` to collect command results.
 - `ssm:CreateDocument` only for initial publication with the explicit install flag.
 
+Changing the packaged probe requires administrative `ssm:UpdateDocument` and
+`ssm:UpdateDocumentDefaultVersion` permissions to publish/select a reviewed version.
+Ordinary collector runs do not call these APIs or overwrite existing documents.
+
 Restrict execution to tagged instances and this document's ARN, rather than
 granting general `AWS-RunShellScript` access. Document publication/update rights
 should belong to administrators, not the eventual dashboard's runtime role.
@@ -202,7 +247,8 @@ Features:
 - Fleet totals, running/SSM-online counts, inspection coverage, and attention count.
 - Region/state filters, search by name/ID/IP/tags/software, and attention/storage/
   stale-data views with sorting.
-- Deduplicated PHP, PostgreSQL server, and Apache versions at a glance.
+- Apache-linked PHP evidence, PostgreSQL server and Apache executable versions,
+  and configured Apache domain names at a glance.
 - Instance details with all collected software, disk/inode usage, mount records,
   OS metadata, tags, process names, errors, and original host collection timestamps.
 - Explicit warnings for missing/partial inspection, disk/inode use, and old data.

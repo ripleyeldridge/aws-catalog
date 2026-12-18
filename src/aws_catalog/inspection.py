@@ -27,6 +27,16 @@ class InspectionError(Exception):
 
 def inspection_document() -> dict[str, Any]:
     source = files("aws_catalog").joinpath("host_probe.py").read_text(encoding="utf-8")
+    apache = files("aws_catalog").joinpath("apache_probe.py").read_bytes()
+    packed = base64.b64encode(zlib.compress(apache)).decode("ascii")
+    bootstrap = (
+        "import sys,types,base64,zlib\n"
+        "_apache=types.ModuleType('aws_catalog_apache_probe')\n"
+        "exec(compile(zlib.decompress(base64.b64decode("
+        + repr(packed)
+        + ")), '<apache-probe>', 'exec'), _apache.__dict__)\n"
+        "sys.modules['aws_catalog_apache_probe']=_apache\n"
+    )
     return {
         "schemaVersion": "2.2",
         "description": "AWS Catalog fixed observational Linux inspection. No user parameters.",
@@ -41,6 +51,7 @@ def inspection_document() -> dict[str, Any]:
                         "command -v python3 >/dev/null 2>&1 || "
                         "{ printf 'Python 3 is required\\n' >&2; exit 127; }",
                         "PYTHONDONTWRITEBYTECODE=1 python3 - <<'AWS_CATALOG_PROBE'\n"
+                        + bootstrap
                         + source
                         + "\nAWS_CATALOG_PROBE",
                     ],

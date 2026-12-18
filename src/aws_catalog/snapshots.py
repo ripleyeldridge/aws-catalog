@@ -26,6 +26,11 @@ def validate_snapshot(value: Any) -> dict[str, Any]:
         require(isinstance(children, list) and all(isinstance(row, dict) for row in children))
         return children
 
+    def php_records(parent: dict) -> None:
+        records(parent, "runtimes")
+        for handler in records(parent, "handlers"):
+            records(handler, "runtimes")
+
     require(isinstance(value, dict))
     require(type(value.get("schema_version")) is int and value["schema_version"] == 1)
     require("regions" in value)
@@ -46,6 +51,19 @@ def validate_snapshot(value: Any) -> dict[str, Any]:
             inspection = mapping(instance, "inspection")
             mapping(inspection, "error")
             data = mapping(inspection, "data")
+            apache = mapping(data, "apache")
+            php_records(mapping(apache, "php"))
+            records(apache, "loaded_php_modules")
+            issues = apache.get("issues", [])
+            require(isinstance(issues, list) and all(isinstance(item, str) for item in issues))
+            for site in records(apache, "sites"):
+                require(isinstance(site.get("server_name"), str))
+                for key in ("aliases", "addresses"):
+                    names = site.get(key, [])
+                    require(
+                        isinstance(names, list) and all(isinstance(item, str) for item in names)
+                    )
+                php_records(mapping(site, "php"))
             software = mapping(data, "software")
             storage = mapping(data, "storage")
             records(software, "entries")

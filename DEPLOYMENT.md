@@ -104,6 +104,36 @@ Open **http://127.0.0.1:8080**. Stop the foreground server with Ctrl-C.
 Use `--port 8081` if another process already uses port 8080. Preview without AWS
 or a saved file using `.venv/bin/aws-catalog-web --demo`; sample data is labelled.
 
+#### Managed native service
+
+For a persistent localhost viewer without Docker, install the supplied user
+service. Its `%h` paths assume the project is under `~/Projects/aws-catalog`;
+adjust the unit before installation if your layout differs.
+
+```bash
+install -D -m 644 deploy/aws-catalog-dashboard.service \
+  ~/.config/systemd/user/aws-catalog-dashboard.service
+systemctl --user daemon-reload
+systemctl --user enable --now aws-catalog-dashboard.service
+systemctl --user status aws-catalog-dashboard.service --no-pager
+curl --fail http://127.0.0.1:8080/healthz
+```
+
+The service binds to `127.0.0.1:8080` and restarts after a process failure.
+It reads the same snapshot and does not schedule collection or need AWS credentials.
+Do not run it at the same time as a Docker/native viewer using port 8080.
+
+```bash
+systemctl --user restart aws-catalog-dashboard.service
+journalctl --user -u aws-catalog-dashboard.service --no-pager -n 50
+systemctl --user disable --now aws-catalog-dashboard.service
+```
+
+User-service startup is tied to the user manager. Ask your administrator about
+lingering if it must remain available after logout or start before login.
+After an application upgrade, reinstall the package if using a non-editable
+installation and restart this service; update/reload the unit only if it changed.
+
 ### Docker Compose
 
 Create the real snapshot first. Compose mounts the entire `data` directory
@@ -238,6 +268,8 @@ rollback reproducibility is required.
 If the remote probe changes, have an administrator review and publish a new SSM
 document version and select it as default. The collector refuses to execute a
 document that differs from its packaged checks; it never updates one silently.
+The administrator needs `ssm:UpdateDocument` and
+`ssm:UpdateDocumentDefaultVersion` for this rollout; the runtime role does not.
 Keep the local collector and remote document on matching revisions, including
 when rolling back. Snapshots must remain catalog schema version 1 for this viewer.
 
@@ -260,5 +292,16 @@ when rolling back. Snapshots must remain catalog schema version 1 for this viewe
 - **Port already in use:** stop your own prior viewer or choose a different native
   port / Compose host-port mapping; do not kill unrelated processes.
 - **Old software or high disk use:** executable versions are not verified runtime
-  versions. Inspect the instance before taking action. Network/FUSE usage is
-  intentionally unmeasured; inode and disk usage are distinct limits.
+  versions, except for separately labelled Apache runtime-backed PHP evidence.
+  Read-only Snap/squashfs images legitimately report 100% but are excluded from
+  fleet alerts; use the mount details to distinguish these from a genuinely full
+  writable filesystem. Network/FUSE usage is intentionally unmeasured; inode
+  and disk usage are distinct limits.
+- **Apache PHP is unknown or sites are missing:** collect again after deploying
+  the matching SSM document. Inspect Apache-specific issue labels and verify that
+  Apache is running. Custom contexts, failed diagnostics, replaced PHP modules,
+  and remote/containerized FPM targets can remain unresolved. The viewer never
+  substitutes installed CLI PHP versions.
+- **A listed domain does not resolve or serve traffic:** names come from parsed
+  Apache configuration, not DNS or request probes. Configuration changes on disk
+  may not have been loaded, and reverse proxies/load balancers may alter routing.

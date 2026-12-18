@@ -103,6 +103,10 @@ progress.warn::-webkit-progress-value { background: #dda02a; }
 progress.bad::-webkit-progress-value { background: #db5b63; }
 progress.warn::-moz-progress-bar { background: #dda02a; }
 progress.bad::-moz-progress-bar { background: #db5b63; }
+progress.excluded { accent-color: #aab4c3; }
+progress.excluded::-webkit-progress-value { background: #aab4c3; }
+progress.excluded::-moz-progress-bar { background: #aab4c3; }
+.sites-button { max-width: 190px; overflow-wrap: anywhere; font-size: 11px; }
 .empty-state { text-align: center; padding: 48px 24px; color: var(--muted); }
 .empty-state h3 { color: #425979; font-size: 15px; margin: 12px 0 7px; }
 .empty-state p { font-size: 12px; line-height: 1.7; }
