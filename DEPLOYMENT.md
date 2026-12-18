@@ -43,6 +43,9 @@ Keep credentials outside the project. Do not add credentials to Docker build
 arguments, the image, Compose, `.env`, or snapshot JSON. A named profile can be
 selected with `--profile NAME` or `AWS_PROFILE`; the examples use your default profile.
 
+Replace `YOUR_AWS_ACCOUNT_ID` in commands and service templates with your own
+12-digit AWS account ID before running or installing them.
+
 Verify the authenticated account and discovery access without executing host checks:
 
 ```bash
@@ -68,8 +71,8 @@ On a new account/region deployment, explicitly create the fixed document and ins
   --inspect --install-inspection-document --output data/latest.json > /dev/null
 ```
 
-For this account, the document was already published in both regions during setup.
-Ordinary runs should omit the installation flag:
+When the matching document already exists in the target regions, omit the
+installation flag:
 
 ```bash
 .venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID \

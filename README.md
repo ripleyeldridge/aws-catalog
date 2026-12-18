@@ -23,14 +23,36 @@ optional external scheduling, backups, upgrades, and troubleshooting.
 
 ## Setup
 
-Requires Python 3.11+ and AWS credentials available to boto3.
+### Prerequisites
+
+- Git and Python **3.11+**, including pip and venv support.
+- AWS credentials for the **collector** with the permissions listed below.
+  The dashboard itself does not need AWS credentials.
+- For host inspection: running Linux EC2 instances with Python **3.6+**, SSM Agent,
+  an appropriate instance role, and outbound connectivity to SSM endpoints.
+- For Docker deployment only: Docker Engine, Compose v2, and authorized access to
+  the Docker daemon. A frontend build toolchain is not required.
+
+Replace `YOUR_AWS_ACCOUNT_ID` in the examples with your own 12-digit AWS account ID.
+There is no hard-coded account default. Regions default to `us-east-1` and `us-east-2`.
+
+### 1. Clone and install
+
+For a new checkout:
 
 ```bash
-cd /home/estrangelace/Projects/aws-catalog
+mkdir -p ~/Projects
+git clone git@github.com:ripleyeldridge/aws-catalog.git ~/Projects/aws-catalog
+cd ~/Projects/aws-catalog
 python3 -m venv .venv
-.venv/bin/python -m pip install -e '.[dev]'
-.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID
+.venv/bin/python -m pip install .
 ```
+
+The SSH clone URL requires a GitHub-authorized SSH key. If the repository is
+already checked out, use its existing directory instead of cloning over it.
+For local development and tests, install `.venv/bin/python -m pip install -e '.[dev]'`.
+
+### 2. Configure AWS access
 
 The SDK uses the normal AWS credential chain, including environment variables,
 shared AWS profiles, AWS login/SSO profiles, and workload roles. The CRT dependency
@@ -39,13 +61,58 @@ the AWS CLI or store credentials. Existing default-profile CLI credentials shoul
 work without additional configuration; CLI-only credential wrappers or aliases
 may require corresponding SDK configuration.
 
-For a named profile or EC2-only discovery:
+Authenticate using your existing AWS CLI login/SSO/profile workflow or a workload
+role. Do not paste keys into source files, Compose, or the Docker image. If using
+the AWS CLI, confirm the identity before collecting:
 
 ```bash
-.venv/bin/aws-catalog --profile my-profile --expected-account YOUR_AWS_ACCOUNT_ID
-.venv/bin/aws-catalog --no-ssm
-.venv/bin/python -m aws_catalog --regions us-east-1 us-east-2
+aws sts get-caller-identity
 ```
+
+The AWS CLI is optional at runtime: collection uses boto3 directly. For a named
+profile, pass `--profile my-profile` to the collector.
+
+### 3. Collect a snapshot
+
+Start with discovery only; this executes no commands on your instances:
+
+```bash
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID \
+  --output data/latest.json > /dev/null
+```
+
+For software versions, Apache PHP/sites, and filesystem usage, add `--inspect`.
+On a first deployment, an administrator must publish the fixed inspection
+document in each region with eligible hosts:
+
+```bash
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID --inspect \
+  --install-inspection-document --output data/latest.json > /dev/null
+```
+
+If the matching document already exists, omit `--install-inspection-document`:
+
+```bash
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID --inspect \
+  --output data/latest.json > /dev/null
+```
+
+Exit code **2** means a valid partial snapshot was saved, not that deployment
+must stop. Exit code **1** indicates a fatal failure and preserves the previous
+snapshot. Snapshots are private operational data and are excluded from Git.
+`--output` saves atomically; do not redirect stdout into the file being served.
+
+### 4. Open the dashboard
+
+For an immediate foreground viewer:
+
+```bash
+.venv/bin/aws-catalog-web --snapshot data/latest.json
+```
+
+Open **http://127.0.0.1:8080**. Stop with Ctrl-C. For a persistent native service
+or Docker deployment, use the options under [Web dashboard](#web-dashboard).
+Choose only one viewer on port 8080 at a time.
 
 The identity returned by STS is included in each snapshot. The optional account
 guard prevents accidentally discovering another account; it does not restrict
@@ -226,13 +293,16 @@ endpoint connectivity.
 
 ## Web dashboard
 
-Install/update dependencies, save a snapshot, and start the viewer:
+Choose **one** deployment mode: foreground Python, a managed native user service,
+or Docker Compose. All modes read the same `data/latest.json` file and bind to
+localhost by default.
+
+### Foreground Python
+
+After completing setup, start the viewer from the repository directory:
 
 ```bash
-cd /home/estrangelace/Projects/aws-catalog
-.venv/bin/python -m pip install -e '.[dev]'
-.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID --inspect \
-  --output data/latest.json > /dev/null
+cd ~/Projects/aws-catalog
 .venv/bin/aws-catalog-web --snapshot data/latest.json
 ```
 
@@ -275,12 +345,47 @@ read API. Default bind address is localhost. There is **no built-in authenticati
 do not expose it publicly. For a VPN/proxy deployment, configure `--host`,
 `--allowed-host` (repeatable), and an authenticated HTTPS reverse proxy.
 
+### Managed native service
+
+For an automatically restarted localhost viewer without Docker:
+
+```bash
+cd ~/Projects/aws-catalog
+install -D -m 644 deploy/aws-catalog-dashboard.service \
+  ~/.config/systemd/user/aws-catalog-dashboard.service
+systemctl --user daemon-reload
+systemctl --user enable --now aws-catalog-dashboard.service
+systemctl --user status aws-catalog-dashboard.service --no-pager
+```
+
+The supplied unit assumes the checkout is `~/Projects/aws-catalog`; edit its
+`WorkingDirectory` and `ExecStart` paths before installation for a different layout.
+It starts with the user manager and restarts after process failure. Availability
+before login or after logout depends on user lingering; ask your administrator
+if this must run unattended. It does not enable scheduled AWS collection.
+
+Restart the service or inspect its logs:
+
+```bash
+systemctl --user restart aws-catalog-dashboard.service
+journalctl --user -u aws-catalog-dashboard.service --no-pager -n 50
+```
+
+To stop it and disable automatic startup:
+
+```bash
+systemctl --user disable --now aws-catalog-dashboard.service
+```
+
 ### Docker
 
 Create the snapshot before starting Compose, then match the snapshot owner's UID
-and GID so the container can read owner-only files:
+and GID so the container can read owner-only files. Stop any native viewer using
+port 8080 first; if using the managed service, disable/stop it with the command above.
 
 ```bash
+cd ~/Projects/aws-catalog
+CATALOG_UID=$(id -u) CATALOG_GID=$(id -g) docker compose config --quiet
 CATALOG_UID=$(id -u) CATALOG_GID=$(id -g) docker compose up --build -d
 ```
 
@@ -302,9 +407,63 @@ capabilities, and uses a read-only root filesystem. No AWS credentials or Docker
 socket are mounted. The collector continues to run outside the container.
 `/healthz` checks server liveness, not snapshot availability or freshness.
 
-## Validation
+### Verify deployment
 
 ```bash
+curl --fail http://127.0.0.1:8080/healthz
+```
+
+Then open **http://127.0.0.1:8080** and check the account, instance count,
+collection timestamp, and inspection coverage. The dashboard API is
+`GET /api/snapshot`; it can return 404 when no snapshot has been collected or
+422 when the file is unreadable, malformed, unsupported, or larger than 10 MiB.
+A successful health check alone does not mean the snapshot is current.
+
+### Refresh data and update the application
+
+Refresh AWS data independently of the viewer:
+
+```bash
+cd ~/Projects/aws-catalog
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID --inspect \
+  --output data/latest.json > /dev/null
+```
+
+The browser picks up the replacement file within 30 seconds. No dashboard restart
+is necessary for data changes. The viewer does **not** run the collector on a timer;
+see [scheduled collection](DEPLOYMENT.md#4-keep-snapshots-current) for an optional
+systemd timer. Unattended collection requires credentials that can refresh without
+an interactive login.
+
+For application updates, review the new revision, back up the snapshot, and update
+the checkout with `git pull --ff-only`. For native installations, rerun
+`.venv/bin/python -m pip install .` and restart the foreground viewer or managed
+service. For Docker, rerun the UID/GID-aware `docker compose up --build -d` command.
+If the service unit changed, reinstall it and run `systemctl --user daemon-reload`
+before restarting. Probe updates also need a matching reviewed SSM document version;
+an ordinary collector run never overwrites the document automatically.
+
+### Troubleshooting
+
+- **Port 8080 is busy:** run only one deployment mode, or use `--port 8081` for
+  native Python / change the Compose host-port mapping.
+- **Docker permission denied:** use an authorized Docker account or the native
+  service. Do not make the Docker socket world-writable.
+- **Snapshot missing/unreadable:** collect first and verify the configured path.
+  Docker must use the snapshot owner's UID/GID because snapshot files are 0600.
+- **Data is stale:** run/check the collector, not just browser refresh. Check AWS
+  session expiry and, if configured, the external collection timer.
+- **Apache data is unknown:** inspect issue/skip labels and ensure the installed
+  collector matches the approved SSM document. CLI PHP versions are not a fallback.
+
+For backup, remote-access, scheduling, and rollback details, see [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Validation
+
+Install development dependencies before running tests:
+
+```bash
+.venv/bin/python -m pip install -e '.[dev]'
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/ruff check .
 .venv/bin/ruff format --check .
