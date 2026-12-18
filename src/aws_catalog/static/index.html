@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>AWS Catalog · Fleet overview</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">ac</span> AWS Catalog</a>
+    <span class="topbar-note">INFRASTRUCTURE INVENTORY</span>
+    <span class="read-only">Read-only viewer</span>
+  </header>
+  <main>
+    <div class="page-heading">
+      <div><p class="eyebrow">YOUR INFRASTRUCTURE, IN ONE PLACE</p><h1>Fleet overview</h1>
+        <p class="subtitle">Software inventory and storage visibility across your EC2 instances.</p></div>
+      <div class="actions">
+        <label class="button secondary file-button" for="snapshot-file">Open JSON</label>
+        <input id="snapshot-file" class="file-input" type="file" accept=".json,application/json">
+        <button id="refresh" class="button primary" type="button">Refresh snapshot</button>
+      </div>
+    </div>
+    <div id="error" class="notice error" role="alert" hidden></div>
+    <div id="source-notice" class="notice" role="status" hidden></div>
+    <section class="snapshot-meta" aria-label="Snapshot information">
+      <span id="account">Account —</span><span id="snapshot-time">No snapshot loaded</span>
+      <span id="source">Source: —</span><span id="refresh-note">Checks file every 30 seconds</span>
+    </section>
+    <section id="summary" class="summary-grid" aria-label="Fleet summary"></section>
+    <section id="region-status" class="region-strip" aria-label="Regional collection status"></section>
+    <section class="fleet-panel">
+      <div class="panel-heading"><div><h2>Instances <span id="instance-count" class="count">0</span></h2>
+        <p>Versions are installed executables, not verified live service versions.</p></div>
+        <span class="quiet">Select an instance for details</span></div>
+      <div class="filters">
+        <label class="search-label"><span class="sr-only">Search instances</span>
+          <input id="search" type="search" placeholder="Search name, ID, IP, tags, or software…"></label>
+        <label>Region<select id="region"><option value="">All regions</option></select></label>
+        <label>State<select id="state"><option value="">All states</option></select></label>
+        <label>View<select id="view"><option value="">All instances</option>
+          <option value="attention">Needs attention</option><option value="uninspected">No inspection data</option>
+          <option value="disk">Storage ≥ 80%</option><option value="stale">Stale inspection</option></select></label>
+        <label>Sort<select id="sort"><option value="attention">Attention first</option>
+          <option value="name">Name</option><option value="disk">Highest storage use</option></select></label>
+      </div>
+      <div class="table-scroll">
+        <table class="fleet-table">
+          <caption class="sr-only">EC2 fleet inventory. Use instance-name buttons to view details.</caption>
+          <thead><tr><th>Instance / region</th><th>State / SSM</th><th>PHP</th><th>PostgreSQL server</th>
+            <th>Apache</th><th>Highest disk use</th><th>Inspection</th></tr></thead>
+          <tbody id="instances"></tbody>
+        </table>
+      </div>
+      <div id="empty" class="empty-state">
+        <span class="empty-icon" aria-hidden="true">≡</span><h3>Your fleet will appear here</h3>
+        <p>Save a collector snapshot with <code>--output data/latest.json</code>, or open an existing JSON file.</p>
+      </div>
+      <div class="panel-footer"><span id="visible-count">0 instances</span>
+        <span>Disk warning ≥ 80% · Critical ≥ 90% · Stale after 15 minutes</span></div>
+    </section>
+    <footer class="page-footer">Snapshot viewer only. Refreshing does not contact AWS or run commands.
+      Collection and inspection timestamps are shown separately.</footer>
+  </main>
+  <dialog id="details" aria-labelledby="detail-title">
+    <div class="detail-header"><div><p id="detail-region" class="eyebrow"></p>
+      <h2 id="detail-title">Instance details</h2><p id="detail-id" class="mono quiet"></p></div>
+      <button id="close-details" class="button secondary" type="button">Close</button></div>
+    <div id="detail-content"></div>
+  </dialog>
+</body>
+</html>

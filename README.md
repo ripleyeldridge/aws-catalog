@@ -1,0 +1,272 @@
+# AWS Catalog
+
+Portable EC2 fleet catalog with AWS discovery, opt-in observational host
+inspection, and a read-only web dashboard for `us-east-1` and `us-east-2`.
+Database history and scheduled collection are not implemented yet.
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for deployment prerequisites, Docker setup,
+optional external scheduling, backups, upgrades, and troubleshooting.
+
+## Project layout
+
+- `src/aws_catalog/discovery.py`: paginated EC2 discovery and optional SSM metadata.
+- `src/aws_catalog/cli.py`: JSON command-line interface.
+- `src/aws_catalog/inspection.py`: fixed-document SSM execution and result collection.
+- `src/aws_catalog/host_probe.py`: standalone Linux host-inspection probe.
+- `src/aws_catalog/web.py`: local read-only FastAPI snapshot server.
+- `src/aws_catalog/static/`: packaged dashboard HTML, CSS, and JavaScript.
+- `src/aws_catalog/snapshots.py`: snapshot validation and atomic saving.
+- `tests/`: network-free tests using AWS SDK response stubs.
+- `pyproject.toml`: package, dependencies, and lint configuration.
+
+## Setup
+
+Requires Python 3.11+ and AWS credentials available to boto3.
+
+```bash
+cd /home/estrangelace/Projects/aws-catalog
+python3 -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID
+```
+
+The SDK uses the normal AWS credential chain, including environment variables,
+shared AWS profiles, AWS login/SSO profiles, and workload roles. The CRT dependency
+needed by the AWS login credential provider is included. It does not call
+the AWS CLI or store credentials. Existing default-profile CLI credentials should
+work without additional configuration; CLI-only credential wrappers or aliases
+may require corresponding SDK configuration.
+
+For a named profile or EC2-only discovery:
+
+```bash
+.venv/bin/aws-catalog --profile my-profile --expected-account YOUR_AWS_ACCOUNT_ID
+.venv/bin/aws-catalog --no-ssm
+.venv/bin/python -m aws_catalog --regions us-east-1 us-east-2
+```
+
+The identity returned by STS is included in each snapshot. The optional account
+guard prevents accidentally discovering another account; it does not restrict
+the IAM principal within that account.
+
+## Output and permissions
+
+The command writes JSON to stdout, with schema version, timestamps, caller
+identity, per-region collection state, and instance metadata. It discovers all
+states returned by EC2, including recently terminated instances. Tags, IP
+addresses, and resource identifiers are operationally sensitive; do not publish
+snapshots or commit them to source control.
+
+Required actions:
+
+- `ec2:DescribeInstances`
+- `ssm:DescribeInstanceInformation` (unless `--no-ssm`)
+- `sts:GetCallerIdentity` is called to verify identity; it does not require an
+  explicit Allow in the normal AWS permissions model.
+
+Discovery-only mode executes no commands on instances and modifies no AWS resources.
+
+EC2 device mappings identify attached EBS volumes, not Linux mount paths.
+Software versions and filesystem information require `--inspect`, described below.
+OS information from SSM is shown only when available. SSM ping status is not the
+same as application health.
+
+If SSM access fails, EC2 results remain available and the region is marked
+partial. An EC2 failure is explicit rather than being presented as an empty
+healthy fleet. The other region is still queried. A failed paginated regional
+EC2 query discards its incomplete results. Missing SSM records mean “not
+reported,” not “agent not installed.”
+
+Exit codes:
+
+- `0`: all requested discovery succeeded.
+- `1`: authentication, configuration, or account verification failed.
+- `2`: one or more regions have failed or partial collection.
+
+SDK requests use bounded connection/read timeouts and standard retries.
+Regions are queried sequentially for this initial implementation.
+
+## Host inspection
+
+First use: explicitly publish the parameter-free `AwsCatalog-HostInspection`
+document in each region with eligible targets, then execute it:
+
+```bash
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID \
+  --inspect --install-inspection-document
+```
+
+Subsequent collections reuse the verified document:
+
+```bash
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID --inspect
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID --inspect \
+  --instance-ids i-0123456789abcdef0 --workers 2
+```
+
+Only running instances reported by SSM as Online with platform type Linux are
+eligible. Stopped, offline, unsupported, and unselected instances receive
+explicit skip reasons. An instance-ID filter limits execution, not discovery.
+Unknown requested IDs appear in `inspection_summary.requested_not_found`.
+
+Inspection adds an `inspection` object to each discovered instance, containing
+status, timestamps, the SSM command ID, and collected data or a structured error.
+`inspection_summary` reports success, partial, failure, timeout, and skipped
+counts. A successful discovery does not imply all hosts were inspected; always
+check skip reasons and collection timestamps. Partial/failing inspections use
+exit code 2 while retaining successful data.
+
+### Collected information
+
+- PHP CLI and FPM executable versions, including versioned binaries in common
+  distribution paths. PHP is invoked without loading its normal INI files.
+- PostgreSQL server and client executable versions, including standard Debian/
+  Ubuntu and RPM versioned installation paths.
+- Apache, Nginx, Redis, Docker CLI, Node.js, Python, and OpenSSL executable versions.
+- Matching running process names, independently of installed executable versions.
+- Mount path, root, source, device number, filesystem type, read-only flag,
+  total/used/free/available bytes, usage percentage, and inode usage.
+
+Version records include a parsed `version` and bounded raw version output.
+These are **executable versions, not verified live service versions**. A running
+process name does not prove service health or associate it with one installed
+version. PostgreSQL is not queried, no DB credentials are needed, Apache's PHP
+module is not inspected, and container contents are not inspected. Custom
+installation locations outside the checked paths may not be found.
+
+Mount information comes from the SSM command's mount namespace, not from every
+container namespace. Network/FUSE and pseudo filesystems are listed but usage
+checks are intentionally skipped. Mount options are omitted because they can
+contain secrets. Available bytes exclude reserved blocks; usage percentage is
+`used / (used + available)`, like `df`. Bind mounts may share filesystem totals.
+
+### Execution limits and security
+
+Remote hosts need Python 3.6+; local orchestration needs Python 3.11+. No packages
+are installed and application data/configuration is not written. SSM normally
+executes as root and creates its usual local command artifacts and AWS audit
+records. This is privileged remote execution even though checks are observational.
+
+The collector invokes only its custom, parameter-free document, verifies that its
+content matches the packaged checks, and pins the numeric version and SHA-256
+hash in each command. Existing mismatched documents are never overwritten.
+After changing probe code, an administrator must review the generated content
+(`aws_catalog.inspection.inspection_document()`), publish a new document version,
+and set that version as default before using the changed collector.
+
+Each binary/mount check has a two-second subprocess timeout. A host checks at
+most 32 software entries and 128 mounts, with explicit truncation indicators.
+Mount checks use up to eight workers; host concurrency defaults to three
+(`--workers`, range 1-10). The SSM document has a 120-second execution timeout,
+commands have a 60-second delivery timeout, and local polling waits 180 seconds
+per submitted command, excluding SDK request/retry overhead.
+
+Output is compressed/base64-encoded below SSM's inline stdout limit and decoded
+by the backend with a decompression-size limit and schema checks. Missing,
+corrupt, oversized, or truncated output fails explicitly. Raw remote stderr is
+not copied into the catalog; use the SSM command ID for diagnosis.
+
+Additional IAM permissions:
+
+- `ssm:GetDocument` for the custom document in each region.
+- `ssm:SendCommand` for that document and the intended EC2 instances.
+- `ssm:GetCommandInvocation` to collect command results.
+- `ssm:CreateDocument` only for initial publication with the explicit install flag.
+
+Restrict execution to tagged instances and this document's ARN, rather than
+granting general `AWS-RunShellScript` access. Document publication/update rights
+should belong to administrators, not the eventual dashboard's runtime role.
+The instances still need a working SSM Agent, instance permissions, and SSM
+endpoint connectivity.
+
+## Web dashboard
+
+Install/update dependencies, save a snapshot, and start the viewer:
+
+```bash
+cd /home/estrangelace/Projects/aws-catalog
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/aws-catalog --expected-account YOUR_AWS_ACCOUNT_ID --inspect \
+  --output data/latest.json > /dev/null
+.venv/bin/aws-catalog-web --snapshot data/latest.json
+```
+
+Open **http://127.0.0.1:8080**. The web server needs no AWS credentials.
+If you do not want to execute host inspection, omit `--inspect`; EC2 discovery
+still appears, with inspection fields explicitly unmeasured. A collector exit
+code of 2 still saves a valid partial snapshot. Authentication or write failures
+leave the previous snapshot untouched.
+
+Features:
+
+- Fleet totals, running/SSM-online counts, inspection coverage, and attention count.
+- Region/state filters, search by name/ID/IP/tags/software, and attention/storage/
+  stale-data views with sorting.
+- Deduplicated PHP, PostgreSQL server, and Apache versions at a glance.
+- Instance details with all collected software, disk/inode usage, mount records,
+  OS metadata, tags, process names, errors, and original host collection timestamps.
+- Explicit warnings for missing/partial inspection, disk/inode use, and old data.
+- Browser-local JSON import through **Open JSON**; files are not uploaded or saved.
+- Offline preview using clearly labelled synthetic data:
+
+```bash
+.venv/bin/aws-catalog-web --demo
+```
+
+The browser rereads the server snapshot every 30 seconds. This **does not collect
+new AWS data**. Run the collector separately (manually or through an external
+scheduler) to replace the snapshot. Writes using `--output` are atomic and files
+are owner-readable/writable only (0600); snapshots belong in the gitignored `data/`
+directory. Prefer `--output` over redirecting stdout directly into the served file.
+The viewer flags inspection/snapshot timestamps older than 15 minutes as stale.
+Opening a local file pauses automatic server reload until **Use server snapshot**
+is selected. Invalid file loads preserve previously displayed data with an error.
+
+The viewer accepts catalog schema version 1 and files up to 10 MiB. It renders
+snapshot strings as text, has a restrictive Content Security Policy, rejects
+untrusted Host headers, and exposes no upload, AWS execution, or arbitrary-file
+read API. Default bind address is localhost. There is **no built-in authentication**:
+do not expose it publicly. For a VPN/proxy deployment, configure `--host`,
+`--allowed-host` (repeatable), and an authenticated HTTPS reverse proxy.
+
+### Docker
+
+Create the snapshot before starting Compose, then match the snapshot owner's UID
+and GID so the container can read owner-only files:
+
+```bash
+CATALOG_UID=$(id -u) CATALOG_GID=$(id -g) docker compose up --build -d
+```
+
+Check status/logs and stop the viewer:
+
+```bash
+docker compose ps
+docker compose logs --tail=100 dashboard
+docker compose down
+```
+
+Use a Docker-enabled account; do not change Docker socket permissions just for
+this application. Image-building needs internet access to install dependencies.
+Re-run the collector on the host to refresh `data/latest.json`; the container
+sees atomic file replacements through the directory mount without restarting.
+
+Compose exposes only `127.0.0.1:8080`, mounts `./data` read-only, runs without
+capabilities, and uses a read-only root filesystem. No AWS credentials or Docker
+socket are mounted. The collector continues to run outside the container.
+`/healthz` checks server liveness, not snapshot availability or freshness.
+
+## Validation
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+node --check src/aws_catalog/static/app.js
+node --test tests/dashboard.test.cjs
+RUN_BROWSER_TESTS=1 .venv/bin/python -m unittest discover -s tests -v
+```
+
+The optional browser test uses Google Chrome if installed, `CHROME_PATH` if set,
+or Playwright's Chromium (install separately with `.venv/bin/playwright install chromium`).
+Ordinary Python tests skip browser automation unless `RUN_BROWSER_TESTS=1`.
