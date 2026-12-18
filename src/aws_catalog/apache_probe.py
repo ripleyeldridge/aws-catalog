@@ -1,5 +1,6 @@
 """Standalone Python 3.6+ Apache inventory. No HTTP requests or configuration writes."""
 
+import errno
 import glob
 import ipaddress
 import mmap
@@ -61,17 +62,33 @@ def apache_processes():
     for directory in sorted(
         glob.glob("/proc/[0-9]*"), key=lambda path: int(path.rsplit("/", 1)[1])
     ):
+        denied = False
         try:
-            name = apache_read(directory + "/comm", 128).strip()
-            if name not in ("apache2", "httpd") and not re.fullmatch(r"php-fpm[0-9.]*", name):
-                continue
-            target = apache if name in ("apache2", "httpd") else fpm
-            if len(target) >= MAX_APACHE_PROCESSES:
-                truncated = True
-                continue
-            target.append(directory)
-        except (OSError, ValueError):
+            executable = os.readlink(directory + "/exe")
+            if executable.endswith(" (deleted)"):
+                executable = executable[:-10]
+            name = os.path.basename(executable)
+        except OSError as exc:
+            denied = exc.errno in (errno.EACCES, errno.EPERM)
+            try:
+                name = apache_read(directory + "/comm", 128).strip()
+            except OSError as read_exc:
+                denied = denied or read_exc.errno in (errno.EACCES, errno.EPERM)
+                name = ""
+            except ValueError:
+                denied = True
+                name = ""
+        if denied:
             unreadable += 1
+        # comm is mutable and limited to 15 bytes: real Apache workers can appear
+        # as "/usr/sbin/apach". An available executable always takes precedence.
+        if name not in ("apache2", "httpd") and not re.fullmatch(r"php-fpm[0-9.]*", name):
+            continue
+        target = apache if name in ("apache2", "httpd") else fpm
+        if len(target) >= MAX_APACHE_PROCESSES:
+            truncated = True
+            continue
+        target.append(directory)
     return apache, fpm, truncated, unreadable
 
 
@@ -472,7 +489,9 @@ def resolve_php(routes, modules, fpm, running):
             if running and candidates and all(item["status"] == "verified" for item in candidates)
             else "unknown"
         )
-        if not running:
+        if running is None:
+            handler["reason"] = "apache_process_visibility_unknown"
+        elif not running:
             handler["reason"] = "apache_not_running"
         elif not candidates:
             handler.setdefault("reason", "no_matching_running_backend")
@@ -482,7 +501,9 @@ def resolve_php(routes, modules, fpm, running):
         handlers.append(handler)
     return {
         "status": (
-            "not_running"
+            "unknown"
+            if running is None
+            else "not_running"
             if not running
             else "not_detected"
             if not routes
@@ -499,10 +520,11 @@ def resolve_php(routes, modules, fpm, running):
 
 
 def collect_apache():
-    apache, fpm, truncated, _ = apache_processes()
+    apache, fpm, truncated, unreadable = apache_processes()
+    running = True if apache else None if unreadable else False
     result = {
         "status": "ok",
-        "running": bool(apache),
+        "running": running,
         "sites": [],
         "php": {
             "status": "unknown",
@@ -512,7 +534,15 @@ def collect_apache():
         "issues": [],
         "truncated": truncated,
         "sites_scope": "parsed_disk_configuration_not_verified_dns_or_live_requests",
+        "process_detection": {
+            "method": "executable_identity_with_comm_fallback",
+            "apache_processes": len(apache),
+            "fpm_processes": len(fpm),
+            "access_denied": unreadable,
+        },
     }
+    if unreadable:
+        result["issues"].append("process_visibility_incomplete")
     binary = next(
         (
             path
@@ -523,7 +553,7 @@ def collect_apache():
         None,
     )
     if not binary:
-        result["status"] = "partial" if apache else "not_installed"
+        result["status"] = "partial" if apache or unreadable else "not_installed"
         result["issues"].append("apache_control_command_unavailable")
         return result
     contexts = set()
@@ -534,7 +564,11 @@ def collect_apache():
             contexts.add(apache_context(directory))
         except (OSError, ValueError):
             result["issues"].append("apache_process_context_unavailable")
-    if apache and (not contexts or len(contexts) != 1 or result["issues"]):
+    if apache and (
+        not contexts
+        or len(contexts) != 1
+        or "apache_process_context_unavailable" in result["issues"]
+    ):
         result["status"] = "partial"
         result["issues"].append("nonstandard_or_multiple_apache_contexts")
         return result
@@ -599,9 +633,9 @@ def collect_apache():
         # Merge candidates rather than pretending to reproduce Apache's per-directory precedence.
         selected = list(routes.get(None, []))
         selected.extend(route for route in local if route not in selected)
-        site["php"] = resolve_php(selected, modules, fpm_runtimes, bool(apache))
+        site["php"] = resolve_php(selected, modules, fpm_runtimes, running)
         all_routes.extend(route for route in selected if route not in all_routes)
-    result["php"] = resolve_php(all_routes, modules, fpm_runtimes, bool(apache))
+    result["php"] = resolve_php(all_routes, modules, fpm_runtimes, running)
     if result["issues"] and result["php"]["status"] == "not_detected":
         result["php"]["status"] = "unknown"
     result["loaded_php_modules"] = modules

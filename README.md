@@ -207,6 +207,9 @@ paths may not be found. The separate Apache inspection below supplies PHP eviden
 
 The fleet's **Apache PHP** column does not use installed PHP CLI/FPM versions:
 
+- Apache/FPM processes are identified primarily through `/proc/<pid>/exe`, not
+  mutable/truncated process names. Restricted process visibility is reported as
+  partial/unknown rather than incorrectly claiming Apache is stopped.
 - For mod_php, the probe finds PHP libraries mapped into running Apache processes
   and reads their embedded PHP version only from an artifact matching the mapped
   device/inode. Replaced/deleted or inaccessible artifacts can remain unknown.

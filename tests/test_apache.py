@@ -1,4 +1,5 @@
 import ast
+import errno
 import json
 import os
 import tempfile
@@ -154,6 +155,82 @@ class ApacheParserTests(unittest.TestCase):
 
 
 class ApacheRuntimeTests(unittest.TestCase):
+    @patch("aws_catalog.apache_probe.apache_read", return_value="/usr/sbin/apach\n")
+    @patch("aws_catalog.apache_probe.os.readlink", return_value="/usr/sbin/apache2")
+    @patch("aws_catalog.apache_probe.glob.glob", return_value=["/proc/123"])
+    def test_truncated_process_name_identified_by_executable(self, glob, readlink, read):
+        apache_pids, fpm_pids, truncated, denied = apache.apache_processes()
+        self.assertEqual(apache_pids, ["/proc/123"])
+        self.assertEqual(fpm_pids, [])
+        self.assertFalse(truncated)
+        self.assertEqual(denied, 0)
+        read.assert_not_called()
+
+    @patch("aws_catalog.apache_probe.apache_read", return_value="apache2\n")
+    @patch("aws_catalog.apache_probe.os.readlink", return_value="/usr/bin/python3")
+    @patch("aws_catalog.apache_probe.glob.glob", return_value=["/proc/123"])
+    def test_spoofed_comm_does_not_override_other_executable(self, glob, readlink, read):
+        self.assertEqual(apache.apache_processes()[0], [])
+        read.assert_not_called()
+
+    @patch("aws_catalog.apache_probe.os.readlink", return_value="/usr/sbin/apache2 (deleted)")
+    @patch("aws_catalog.apache_probe.glob.glob", return_value=["/proc/123"])
+    def test_running_replaced_executable_is_still_detected(self, glob, readlink):
+        self.assertEqual(apache.apache_processes()[0], ["/proc/123"])
+
+    @patch("aws_catalog.apache_probe.os.readlink", return_value="/usr/sbin/php-fpm8.2")
+    @patch("aws_catalog.apache_probe.glob.glob", return_value=["/proc/123"])
+    def test_fpm_uses_executable_identity(self, glob, readlink):
+        self.assertEqual(apache.apache_processes()[1], ["/proc/123"])
+
+    @patch("aws_catalog.apache_probe.apache_read", return_value="apache2\n")
+    @patch(
+        "aws_catalog.apache_probe.os.readlink",
+        side_effect=PermissionError(
+            errno.EACCES,
+            "denied",
+        ),
+    )
+    @patch("aws_catalog.apache_probe.glob.glob", return_value=["/proc/123"])
+    def test_denied_executable_can_fall_back_but_marks_incomplete_visibility(
+        self,
+        glob,
+        readlink,
+        read,
+    ):
+        result = apache.apache_processes()
+        self.assertEqual(result[0], ["/proc/123"])
+        self.assertEqual(result[3], 1)
+
+    @patch(
+        "aws_catalog.apache_probe.apache_read", side_effect=FileNotFoundError(errno.ENOENT, "gone")
+    )
+    @patch(
+        "aws_catalog.apache_probe.os.readlink",
+        side_effect=FileNotFoundError(
+            errno.ENOENT,
+            "gone",
+        ),
+    )
+    @patch("aws_catalog.apache_probe.glob.glob", return_value=["/proc/123"])
+    def test_exited_process_does_not_count_as_permission_denied(self, glob, readlink, read):
+        result = apache.apache_processes()
+        self.assertEqual(result[0], [])
+        self.assertEqual(result[3], 0)
+
+    @patch("aws_catalog.apache_probe.apache_processes", return_value=([], [], False, 3))
+    @patch("aws_catalog.apache_probe.shutil.which", return_value=None)
+    def test_incomplete_visibility_is_unknown_not_stopped(self, which, processes):
+        result = apache.collect_apache()
+        self.assertIsNone(result["running"])
+        self.assertEqual(result["status"], "partial")
+        self.assertEqual(result["process_detection"]["access_denied"], 3)
+
+    def test_unknown_process_visibility_is_not_reported_as_stopped_php(self):
+        result = apache.resolve_php([{"handler": "mod_php"}], [], [], None)
+        self.assertEqual(result["status"], "unknown")
+        self.assertEqual(result["handlers"][0]["reason"], "apache_process_visibility_unknown")
+
     def test_module_version_requires_matching_inode_and_device(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "root"
